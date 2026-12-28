@@ -1,0 +1,21 @@
+# Local Python and client state
+__pycache__/
+*.py[cod]
+.venv/
+/.zcode/
+/.env
+/.env.*
+
+# Guest disks, generated seed images and runtime data
+/cache/
+/state/
+/vms/
+*.qcow2
+*.qcow2.*
+*.iso
+*.img
+*.sock
+*.log
+
+# Local screenshots
+*.png

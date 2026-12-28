@@ -1,0 +1,10 @@
+FROM docker.io/library/debian:13-slim
+
+# Debian's core QEMU binary provides VNC; GTK/SDL display modules are not needed.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      qemu-system-x86 \
+      qemu-utils \
+      seabios \
+      xorriso \
+ && rm -rf /var/lib/apt/lists/*
