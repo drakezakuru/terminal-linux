@@ -146,7 +146,8 @@ class MCPTest(unittest.TestCase):
         self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual({tool["name"] for tool in replies[1]["result"]["tools"]},
-                         {PREFIX + name for name in ("status", "screenshot", "click", "drag", "scroll", "key", "type")})
+                         {PREFIX + name for name in ("status", "screenshot", "observe", "click",
+                                                      "drag", "scroll", "key", "type")})
         status = json.loads(replies[2]["result"]["content"][0]["text"])
         self.assertEqual((status["name"], status["state"]), ("isolated-test", "stopped"))
         self.assertTrue(replies[3]["result"]["isError"])

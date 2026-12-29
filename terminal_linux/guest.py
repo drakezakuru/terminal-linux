@@ -1,4 +1,4 @@
-"""The VM's two-message guest service: readiness and guest-only clipboard."""
+"""The VM's local service for readiness, guest clipboard, and window metadata."""
 
 import time
 import uuid
@@ -6,6 +6,21 @@ import uuid
 from .common import JSONChannel, TerminalLinuxError, deadline_left, lock, unix_connect
 
 MAX_TEXT_BYTES = 16 * 1024
+
+
+def _window(response):
+    if "window" in response and response["window"] is None:
+        return None  # The guest reported that no window is active.
+    window = response.get("window")
+    if isinstance(window, dict) and window.keys() == {"id", "title", "bounds"}:
+        window_id, title, bounds = window["id"], window["title"], window["bounds"]
+        if (type(window_id) is int and 0 < window_id <= 0xFFFFFFFF
+                and (title is None or isinstance(title, str) and len(title) <= 384)
+                and isinstance(bounds, dict) and bounds.keys() == {"x", "y", "width", "height"}
+                and all(type(bounds[key]) is int and -32768 <= bounds[key] <= 32767 for key in ("x", "y"))
+                and all(type(bounds[key]) is int and 0 < bounds[key] <= 3 * 65535 for key in ("width", "height"))):
+            return window
+    raise TerminalLinuxError("Invalid guest active-window metadata.")
 
 
 def request(instance, op, *, text=None, timeout=3.0):
@@ -16,7 +31,7 @@ def request(instance, op, *, text=None, timeout=3.0):
             valid = False
         if not valid:
             raise TerminalLinuxError("Text must be valid UTF-8, nonempty, NUL-free, and at most 16 KiB.")
-    elif op != "ping" or text is not None:
+    elif op not in ("ping", "active_window") or text is not None:
         raise TerminalLinuxError("Unknown guest desktop operation.")
 
     end = time.monotonic() + timeout
@@ -33,6 +48,9 @@ def request(instance, op, *, text=None, timeout=3.0):
                 if response.get("id") != request_id:
                     continue  # The virtio port can have unread replies from a disconnected caller.
                 if response.get("ok") is not True:
-                    error = "Guest clipboard is not ready." if op == "clipboard" else "Guest desktop is not ready yet."
+                    error = {
+                        "clipboard": "Guest clipboard is not ready.",
+                        "active_window": "Guest window metadata is not available.",
+                    }.get(op, "Guest desktop is not ready yet.")
                     raise TerminalLinuxError(error)
-                return
+                return _window(response) if op == "active_window" else None

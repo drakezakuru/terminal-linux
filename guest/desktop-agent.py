@@ -6,13 +6,15 @@ import math
 import os
 import select
 import subprocess
+import sys
 import time
 
 PORT = "/dev/virtio-ports/org.terminal_linux.desktop"
 PROVISIONED = "/var/lib/terminal-linux/provisioned"
 MAX_FRAME_BYTES = 128 * 1024  # Before LF; JSON can escape a byte as six bytes.
 MAX_TEXT_BYTES = 16 * 1024
-MAX_ID_BYTES = 256  # Also bounds echoed IDs (including JSON escaping) below 4 KiB.
+MAX_ID_BYTES = 256  # Bound echoed IDs, including JSON escaping.
+MAX_TITLE_BYTES = 384  # Even with JSON escaping, the complete reply fits in 4 KiB.
 FRAME_TIMEOUT = 5.0
 WRITE_TIMEOUT = 2.0
 RETRY_DELAY = 0.25
@@ -89,34 +91,118 @@ def run_x(command, timeout, data=None):
         return False
 
 
+def query_active_window():
+    # Run in a short-lived child so a stuck X server cannot block the virtio agent.
+    from Xlib import X, Xatom, display, error
+
+    connection = display.Display()
+    try:
+        root = connection.screen().root
+        active_atom = connection.intern_atom("_NET_ACTIVE_WINDOW", only_if_exists=True)
+        if not active_atom:
+            return None
+        name_atom = connection.intern_atom("_NET_WM_NAME", only_if_exists=True)
+        utf8_atom = connection.intern_atom("UTF8_STRING", only_if_exists=True)
+
+        def active_id():
+            # Xfwm can append a trailing None to the EWMH window ID.
+            value = root.get_property(active_atom, Xatom.WINDOW, 0, 2)
+            if value is None:
+                return 0
+            if (value.format != 32 or value.property_type != Xatom.WINDOW or value.bytes_after
+                    or len(value.value) not in (1, 2)
+                    or (len(value.value) == 2 and value.value[1] != 0)):
+                raise ValueError("invalid active window property")
+            return value.value[0]
+
+        def title(window):
+            for prop, kind, encoding in ((name_atom, utf8_atom, "utf-8"), (Xatom.WM_NAME, Xatom.STRING, "latin-1")):
+                if prop and kind:
+                    value = window.get_property(prop, kind, 0, MAX_TITLE_BYTES // 4)
+                    if value is not None and value.format == 8 and value.property_type == kind:
+                        return value.value.decode(encoding, errors="replace")
+            return None
+
+        def outer_bounds(window):
+            # Xfwm reparents decorated clients. Measure the root child, not the client area.
+            frame = window
+            for _ in range(16):
+                parent = frame.query_tree().parent
+                if getattr(parent, "id", None) == root.id:
+                    geometry = frame.get_geometry()
+                    return {"x": geometry.x, "y": geometry.y,
+                            "width": geometry.width + 2 * geometry.border_width,
+                            "height": geometry.height + 2 * geometry.border_width}
+                if not parent:
+                    break
+                frame = parent
+            raise ValueError("no frame on the guest root")
+
+        for _ in range(2):
+            window_id = active_id()
+            if window_id in (0, root.id):
+                return None
+            window = connection.create_resource_object("window", window_id)
+            try:
+                if window.get_attributes().map_state != X.IsViewable:
+                    continue
+                info = {"id": window_id, "title": title(window), "bounds": outer_bounds(window)}
+            except (error.BadWindow, error.BadDrawable):
+                continue
+            if window_id == active_id():
+                return info
+        raise ValueError("active window changed or is not visible")
+    finally:
+        connection.close()
+
+
+def active_window():
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", __file__, "--active-window"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=1.5,
+        )
+        return {"window": json.loads(completed.stdout)}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {"error": "window metadata unavailable"}
+
+
 def dispatch(request):
     op = request.get("op")
-    if op == "ping":
+    if op in ("ping", "active_window"):
         if request.keys() != {"id", "op"}:
-            return "invalid request"
+            return {"error": "invalid request"}
         if not os.path.isfile(PROVISIONED):
-            return "not provisioned"
-        if not os.environ.get("DISPLAY") or not run_x(["/usr/bin/xset", "q"], 2.0):
-            return "display unavailable"
-        return None
+            return {"error": "not provisioned"}
+        if not os.environ.get("DISPLAY"):
+            return {"error": "display unavailable"}
+        if op == "active_window":
+            return active_window()
+        if not run_x(["/usr/bin/xset", "q"], 2.0):
+            return {"error": "display unavailable"}
+        return {}
 
     if op != "clipboard":
-        return "unsupported operation" if isinstance(op, str) else "invalid request"
+        return {"error": "unsupported operation" if isinstance(op, str) else "invalid request"}
     if request.keys() != {"id", "op", "text"} or not isinstance(request["text"], str):
-        return "invalid request"
+        return {"error": "invalid request"}
     try:
         text = request["text"].encode("utf-8")
     except UnicodeError:
-        return "invalid text"
+        return {"error": "invalid text"}
     if len(text) > MAX_TEXT_BYTES:
-        return "text too large"
+        return {"error": "text too large"}
     if not os.environ.get("DISPLAY") or not run_x(
         ["/usr/bin/xclip", "-in", "-selection", "clipboard", "-target", "UTF8_STRING", "-silent"],
         3.0,
         text,
     ):
-        return "clipboard unavailable"
-    return None
+        return {"error": "clipboard unavailable"}
+    return {}
 
 
 def response_for(line):
@@ -133,10 +219,8 @@ def response_for(line):
     except (ValueError, RecursionError):
         return None
 
-    error = dispatch(request)
-    response = {"id": request_id, "ok": error is None}
-    if error is not None:
-        response["error"] = error
+    fields = dispatch(request)
+    response = {"id": request_id, "ok": "error" not in fields, **fields}
     return json.dumps(response, separators=(",", ":")).encode("ascii") + b"\n"
 
 
@@ -214,4 +298,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--active-window"]:
+        print(json.dumps(query_active_window(), separators=(",", ":")))
+    else:
+        main()

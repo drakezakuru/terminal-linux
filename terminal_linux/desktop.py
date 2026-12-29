@@ -56,6 +56,17 @@ def coordinates(client, x, y):
         raise TerminalLinuxError(f"Coordinates must be inside the current guest display ({client.width}x{client.height}); take a new screenshot.")
 
 
+_WINDOW_UNAVAILABLE = object()
+
+
+def _active_window(directory):
+    try:
+        return guest.request(directory, "active_window")
+    except (OSError, TerminalLinuxError, RecursionError):
+        # Older guests, disconnected channels and invalid replies still allow a full frame.
+        return _WINDOW_UNAVAILABLE
+
+
 class Desktop:
     def __init__(self, vm):
         self.vm = vm
@@ -64,12 +75,54 @@ class Desktop:
         return RFB(self.vm.desktop_directory() / "vnc.sock")
 
     def screenshot(self):
-        with self.stream() as client:
+        return self._capture(self.stream())
+
+    @staticmethod
+    def _capture(stream):
+        with stream as client:
             end = time.monotonic() + 4
             while (left := end - time.monotonic()) > 0:
                 if (frame := client.next_frame(timeout=min(0.25, left))) is not None:
                     return frame
         raise TerminalLinuxError("No guest display frame arrived. Wait for XFCE to load and try again.")
+
+    def observe(self, *, view="desktop"):
+        directory = self.vm.desktop_directory()
+        before = _active_window(directory)
+        frame = self._capture(RFB(directory / "vnc.sock"))
+        # The metadata and pixels come from separate channels. Do not use a
+        # crop if the two samples disagree on the window, title or bounds.
+        after = _active_window(directory) if before is not _WINDOW_UNAVAILABLE else before
+        active = None
+        if after is _WINDOW_UNAVAILABLE:
+            focus = "unavailable"
+        elif before != after:
+            focus = "changed"
+        elif after is None:
+            focus = "none"
+        else:
+            focus, active = "stable", after
+
+        metadata = {
+            "view": "desktop", "focus": focus, "active_window": active,
+            "desktop": {"width": frame.width, "height": frame.height},
+            "image": {"x": 0, "y": 0, "width": frame.width, "height": frame.height},
+        }
+        if view == "window":
+            if active is None:
+                metadata["fallback"] = focus
+            else:
+                bounds = active["bounds"]
+                x, y = max(0, bounds["x"]), max(0, bounds["y"])
+                right = min(frame.width, bounds["x"] + bounds["width"])
+                bottom = min(frame.height, bounds["y"] + bounds["height"])
+                if x < right and y < bottom:
+                    width, height = right - x, bottom - y
+                    frame = frame.crop(x, y, width, height)
+                    metadata.update(view="window", image={"x": x, "y": y, "width": width, "height": height})
+                else:
+                    metadata["fallback"] = "outside_desktop"
+        return frame, metadata
 
     @contextmanager
     def _input(self):

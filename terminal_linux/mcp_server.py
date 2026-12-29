@@ -34,6 +34,11 @@ Y = integer("Vertical guest pixel from the latest screenshot, starting at zero."
 TOOLS = {info["name"]: info for info in (
     tool("status", "Check whether the named Debian desktop is ready and whether its network is enabled.", readonly=True),
     tool("screenshot", "See the current guest desktop as PNG with its pixel dimensions. Does not see the host screen.", readonly=True),
+    tool("observe", "See the guest desktop as PNG with active-window metadata, or ask for a tight crop. "
+         "For input, add the JSON image.x and image.y to PNG pixel coordinates. Focus is sampled, not guaranteed.",
+         {"view": string("Desktop (default) or the visible part of the active window. "
+                         "If a crop is unavailable, returns the desktop and a fallback reason.",
+                         7, enum=["desktop", "window"])}, readonly=True),
     tool("click", "Click inside the guest desktop at a point in its latest screenshot.",
          {"x": X, "y": Y, "button": string("Mouse button (default left).", 6, enum=["left", "middle", "right"]),
           "count": integer("Click count (default one).", 1, 3)}, ("x", "y")),
@@ -51,6 +56,13 @@ TOOLS = {info["name"]: info for info in (
 
 def text_result(text, *, error=False):
     return {"content": [{"type": "text", "text": text}], "isError": error}
+
+
+def image_result(text, frame):
+    result = text_result(text)
+    result["content"].append({"type": "image", "data": base64.b64encode(frame.png()).decode("ascii"),
+                              "mimeType": "image/png"})
+    return result
 
 
 def call(vm, desktop, name, arguments):
@@ -74,10 +86,10 @@ def call(vm, desktop, name, arguments):
             return text_result(json.dumps(vm.status(), ensure_ascii=False))
         if action == "screenshot":
             frame = desktop.screenshot()
-            result = text_result(f"Guest screenshot: {frame.width}×{frame.height} pixels; coordinates start at (0,0).")
-            result["content"].append({"type": "image", "data": base64.b64encode(frame.png()).decode("ascii"),
-                                      "mimeType": "image/png"})
-            return result
+            return image_result(f"Guest screenshot: {frame.width}×{frame.height} pixels; coordinates start at (0,0).", frame)
+        if action == "observe":
+            frame, metadata = desktop.observe(**arguments)
+            return image_result(json.dumps(metadata), frame)
         operation = {"click": desktop.click, "drag": desktop.drag, "scroll": desktop.scroll,
                      "key": desktop.key, "type": desktop.type_text}[action]
         operation(**arguments)

@@ -31,6 +31,19 @@ class Frame:
     height: int
     pixels: bytes  # R, G, B, padding for each pixel
 
+    def crop(self, x: int, y: int, width: int, height: int) -> "Frame":
+        if not (0 <= x < x + width <= self.width and 0 <= y < y + height <= self.height):
+            raise TerminalLinuxError("Crop is outside the guest framebuffer.")
+        if len(self.pixels) != self.width * self.height * 4:
+            raise TerminalLinuxError("Incomplete guest framebuffer.")
+        if (width, height) == (self.width, self.height):
+            return self
+        stride = self.width * 4
+        start = y * stride + x * 4
+        pixels = memoryview(self.pixels)
+        rows = range(start, start + height * stride, stride)
+        return Frame(width, height, b"".join(pixels[row : row + width * 4] for row in rows))
+
     def png(self) -> bytes:
         width, height = self.width, self.height
         dimensions(width, height)

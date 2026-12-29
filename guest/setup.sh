@@ -28,7 +28,7 @@ install_desktop() (
     fi
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         dbus-x11 fonts-dejavu-core fonts-dejavu-mono lightdm lightdm-gtk-greeter \
-        mousepad python3 x11-xserver-utils xclip xfce4 xfce4-terminal xorg
+        mousepad python3 python3-xlib x11-xserver-utils xclip xfce4 xfce4-terminal xorg
 )
 install_desktop
 
