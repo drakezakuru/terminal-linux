@@ -15,7 +15,3 @@ Use this skill when the user asks you to operate an existing `terminal-linux` gu
 If MCP isn't configured, use the launcher from the `terminal-linux` checkout, not a host desktop tool. Use `./terminal-linux` from that checkout or its known absolute path. For example: `./terminal-linux status NAME`, `./terminal-linux screenshot --vm NAME -o NEWFILE.png`, and `./terminal-linux click|drag|scroll|key|type --vm NAME …`. Use a fresh, authorized destination for each PNG. The CLI defaults to `default`; MCP is bound to one VM by its configuration. Check the VM name before sending input. If you cannot locate the launcher or the requested guest, ask rather than substituting the host or another VM.
 
 Don't use host Computer Use, host clipboard, or host files as a fallback. Don't enable guest networking to work around a failed operation. MCP offers no lifecycle tools.
-
-## Human view vs. agent controls
-
-A human can open `terminal-linux view NAME` for an already running guest in a local GTK3 window. Closing the window only detaches the viewer. `terminal-linux view NAME --terminal` selects the interactive Kitty/Ghostty viewer instead. For approved automation setup, use `terminal-linux up NAME --no-view` to wait for XFCE and get JSON without opening any window. Use MCP or the guest CLI for screenshots and input, not the host window.
